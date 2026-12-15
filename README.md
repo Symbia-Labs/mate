@@ -16,6 +16,10 @@ cargo test --release --test puzzle_study -- --ignored --nocapture  # how the eng
 
 Personalities are graphs under `graphs/`; the format is `docs/graph-format.md`.
 
+## Releases
+
+Every push runs the gates in GitHub Actions (`.github/workflows/ci.yml`): format, clippy, the Rust tests, the browser build and `tests/apply_test.sh`. Pushing a tag such as `b19` runs them again, builds the static Linux package from the tag and publishes it as a GitHub release. The hosted bot checks for a new release every 10 minutes and installs it between games. See `docs/push.md`.
+
 ## License
 
 MIT. See `LICENSE`.

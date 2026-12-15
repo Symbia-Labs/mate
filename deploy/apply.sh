@@ -7,6 +7,8 @@
 #   symbia-apply fetch SHA256 [options]         The same, for a package that has to be downloaded first. The signed link
 #                                               is read from standard input, never from the command line.
 #   symbia-apply run [--wait SECONDS]           Apply the waiting package, if any. This is what the timer runs.
+#   symbia-apply follow [--wait SECONDS]        Fetch and apply the latest GitHub release, if it is new. A second timer
+#                                               runs this every 10 minutes; touch $STATE/follow.off to pause it.
 #   symbia-apply status                         What is installed, what is waiting, and the recent log.
 #
 #   options: --wait SECONDS   keep checking for that long if a game is in progress (default: check once)
@@ -23,6 +25,9 @@
 #      SYMBIA_HEALTH_WAIT seconds, they are put back and the release is marked rejected so that it is not tried again.
 #   4. The token is read only to ask Lichess about games. It is never printed, and neither is the signed link.
 #   5. A service that was not running when the package arrived is installed but not started.
+#   6. follow takes only the one package asset of the latest full release (not a draft, not a prerelease) of $REPO,
+#      named symbia-chess-<RELEASE>-linux-<arch>.tar.gz, downloaded from that repository's release URLs, and checked
+#      against the SHA-256 digest GitHub reports for it. A release that was rejected is not downloaded again.
 #
 # Every setting below can be overridden from the environment, which is how tests/apply_test.sh runs it in a sandbox.
 set -eu
@@ -38,6 +43,10 @@ LICHESS=${SYMBIA_LICHESS:-https://lichess.org}
 HEALTH_WAIT=${SYMBIA_HEALTH_WAIT:-90}
 STOP_WAIT=${SYMBIA_STOP_WAIT:-90}
 POLL=${SYMBIA_POLL:-10}
+REPO=${SYMBIA_REPO:-Symbia-Labs/mate}
+GITHUB_API=${SYMBIA_GITHUB_API:-https://api.github.com}
+DOWNLOADS=${SYMBIA_DOWNLOADS:-https://github.com/$REPO/releases/download/}
+ARCH=${SYMBIA_ARCH:-$(uname -m)}
 LOG=$STATE/apply.log
 
 BOT=unknown
@@ -302,21 +311,107 @@ cmd_fetch() {
     link=
     IFS= read -r link || true
     [ -n "$link" ] || die "no link on standard input"
-    mkdir -p "$STATE/incoming"
-    pkgfile=$STATE/incoming/package.tar.gz
-    rm -f "$pkgfile"
-    trap 'rm -f "$STATE/incoming/package.tar.gz" "$STATE/curl.err"' EXIT
     log "downloading the package"
-    if ! printf 'url = "%s"\n' "$link" | curl -K - -fsS -m 300 -o "$pkgfile" 2> "$STATE/curl.err"; then
+    if ! download "$link"; then
         link=
-        sed 's#[A-Za-z][A-Za-z0-9+.-]*://[^ ]*#<link>#g' "$STATE/curl.err" | tee -a "$LOG"
-        rm -f "$pkgfile" "$STATE/curl.err"
+        tee -a "$LOG" < "$STATE/curl.msg"
+        rm -f "$STATE/curl.msg"
         die "the download failed"
     fi
     link=
-    rm -f "$STATE/curl.err"
     log "downloaded $(wc -c < "$pkgfile" | tr -d ' ') bytes"
     do_stage "$pkgfile" "$want" || { rm -f "$pkgfile"; exit 1; }
+    rm -f "$pkgfile"
+    finish
+}
+
+# Download $1 to $STATE/incoming/package.tar.gz and set pkgfile. The link goes to curl through its config on standard
+# input. Redirects are followed (GitHub's release links are redirects), but only to https. On failure, curl's error,
+# with every URL in it replaced by <link>, is in $STATE/curl.msg.
+download() {
+    mkdir -p "$STATE/incoming"
+    pkgfile=$STATE/incoming/package.tar.gz
+    rm -f "$pkgfile" "$STATE/curl.msg"
+    trap 'rm -f "$STATE/incoming/package.tar.gz" "$STATE/curl.err"' EXIT
+    if ! printf 'url = "%s"\nlocation\nproto-redir = "=https"\n' "$1" | curl -K - -fsS -m 300 -o "$pkgfile" 2> "$STATE/curl.err"; then
+        sed 's#[A-Za-z][A-Za-z0-9+.-]*://[^ ]*#<link>#g' "$STATE/curl.err" > "$STATE/curl.msg"
+        rm -f "$pkgfile" "$STATE/curl.err"
+        return 1
+    fi
+    rm -f "$STATE/curl.err"
+    return 0
+}
+
+# Log $1 only if it differs from what follow last noted, so that a timer every 10 minutes does not fill the log.
+note() {
+    if [ "$(cat "$STATE/follow.note" 2>/dev/null || true)" != "$1" ]; then
+        log "$1"
+        printf '%s\n' "$1" > "$STATE/follow.note"
+    fi
+}
+
+# Print "TAG RELEASE SHA256 URL" for the package asset of the latest full release of $REPO, or nothing.
+latest() {
+    curl -fsS -m 30 -A symbia-chess-follow -H 'Accept: application/vnd.github+json' \
+        "$GITHUB_API/repos/$REPO/releases/latest" 2>/dev/null |
+    python3 -c '
+import json, re, sys
+prefix, arch = sys.argv[1], sys.argv[2]
+d = json.load(sys.stdin)
+if d.get("draft") or d.get("prerelease"):
+    sys.exit(3)
+tag = d.get("tag_name") or ""
+if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", tag):
+    sys.exit(3)
+name = re.compile(r"symbia-chess-([0-9a-f]{12})-linux-" + re.escape(arch) + r"\.tar\.gz")
+hits = []
+for a in d.get("assets") or []:
+    m = name.fullmatch(a.get("name") or "")
+    digest = a.get("digest") or ""
+    url = a.get("browser_download_url") or ""
+    if m and re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and url.startswith(prefix) and re.fullmatch(r"[A-Za-z0-9._~:/%-]+", url):
+        hits.append((m.group(1), digest[7:], url))
+if len(hits) != 1:
+    sys.exit(4)
+print(tag, *hits[0])
+' "$DOWNLOADS" "$ARCH" 2>/dev/null || true
+}
+
+cmd_follow() {
+    parse_options "$@"
+    prepare_state
+    [ ! -e "$STATE/follow.off" ] || exit 0
+    exec 9> "$STATE/lock"
+    flock -n 9 || exit 0
+    found=$(latest)
+    if [ -z "$found" ]; then
+        note "follow: no release of $REPO with one package for $ARCH and its digest (or GitHub could not be asked)"
+        finish
+    fi
+    # shellcheck disable=SC2086
+    set -- $found
+    tag=$1 rel=$2 sha=$3 url=$4
+    if [ -e "$STATE/rejected/$rel" ] && [ "$FORCE" = 0 ]; then
+        note "follow: $tag (release $rel) was rejected earlier and will not be fetched again"
+        finish
+    fi
+    if [ "$rel" = "$(cat "$PREFIX/RELEASE" 2>/dev/null || true)" ] || [ "$rel" = "$(cat "$STATE/pending/release" 2>/dev/null || true)" ]; then
+        finish
+    fi
+    # A package that failed its checks once will fail them again; it is not downloaded every 10 minutes.
+    if [ "$rel" = "$(cat "$STATE/follow.tried" 2>/dev/null || true)" ] && [ "$FORCE" = 0 ]; then
+        note "follow: $tag (release $rel) failed its checks earlier and will not be fetched again"
+        finish
+    fi
+    log "follow: $tag (release $rel) is the latest release of $REPO; downloading"
+    if ! download "$url"; then
+        note "follow: the download of $tag failed: $(head -n 1 "$STATE/curl.msg")"
+        rm -f "$STATE/curl.msg"
+        exit 1
+    fi
+    rm -f "$STATE/follow.note"
+    printf '%s\n' "$rel" > "$STATE/follow.tried"
+    do_stage "$pkgfile" "$sha" || { rm -f "$pkgfile"; exit 1; }
     rm -f "$pkgfile"
     finish
 }
@@ -336,6 +431,7 @@ cmd_status() {
     echo "service:           $(systemctl is-active "$UNIT" 2>/dev/null || true), $(systemctl is-enabled "$UNIT" 2>/dev/null || true)"
     echo "bot (per Lichess): $(bot_state)"
     if [ -f "$STATE/status" ]; then echo "last apply:        $(tr '\n' ' ' < "$STATE/status")"; fi
+    if [ -e "$STATE/follow.off" ]; then echo "follow:            paused ($STATE/follow.off)"; else echo "follow:            latest release of $REPO"; fi
     echo "-- apply log"
     if [ -f "$LOG" ]; then tail -n 15 "$LOG"; else echo "(none)"; fi
     echo "-- journal"
@@ -378,10 +474,33 @@ AccuracySec=5s
 [Install]
 WantedBy=timers.target
 EOF
-    chmod 644 "$UNIT_DIR/symbia-apply.service" "$UNIT_DIR/symbia-apply.timer"
+    cat > "$UNIT_DIR/symbia-follow.service" <<EOF
+[Unit]
+Description=Fetch the latest Symbia chess release from GitHub and apply it when the bot is between games
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$BIN_DIR/symbia-apply follow
+SuccessExitStatus=4
+EOF
+    cat > "$UNIT_DIR/symbia-follow.timer" <<EOF
+[Unit]
+Description=Look for a new Symbia chess release every 10 minutes
+
+[Timer]
+OnActiveSec=120s
+OnUnitActiveSec=600s
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+EOF
+    chmod 644 "$UNIT_DIR/symbia-apply.service" "$UNIT_DIR/symbia-apply.timer" "$UNIT_DIR/symbia-follow.service" "$UNIT_DIR/symbia-follow.timer"
     systemctl daemon-reload
     systemctl enable --now symbia-apply.timer > /dev/null 2>&1
-    log "symbia-apply installed in $BIN_DIR; timer enabled"
+    systemctl enable --now symbia-follow.timer > /dev/null 2>&1
+    log "symbia-apply installed in $BIN_DIR; timers enabled"
 }
 
 cmd=${1:-}
@@ -391,6 +510,7 @@ case $cmd in
     stage) cmd_stage "$@" ;;
     fetch) cmd_fetch "$@" ;;
     run) cmd_run "$@" ;;
+    follow) cmd_follow "$@" ;;
     status) cmd_status "$@" ;;
-    *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
