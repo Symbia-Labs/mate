@@ -1,0 +1,54 @@
+name: release
+
+# Pushing a tag like b19 runs the gates, builds the Linux package from that tag and publishes it as a GitHub release.
+# The hosted bot's follow timer picks up the latest full release within 10 minutes and applies it between games.
+# A tag with a hyphen (b19-rc1) is published as a prerelease, which the bot does not pick up.
+
+on:
+  push:
+    tags: ["b[0-9]*"]
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: gates
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+          rustup default stable
+          rustc --version
+      - name: Engine (static Linux build)
+        env:
+          RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=. --remap-path-prefix=/home/runner=~
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl --bin uci
+      - name: Engine answers
+        run: printf 'uci\nquit\n' | target/x86_64-unknown-linux-musl/release/uci | grep -q '^uciok'
+      - name: Package
+        id: package
+        run: |
+          pkg=$(tools/package.sh target/x86_64-unknown-linux-musl/release/uci dist | head -n 1)
+          echo "file=$pkg" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$pkg" | cut -c1-64)" >> "$GITHUB_OUTPUT"
+          tar -xzOf "$pkg" symbia-chess/RELEASE
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PKG: ${{ steps.package.outputs.file }}
+          SHA: ${{ steps.package.outputs.sha256 }}
+        run: |
+          pre=
+          case $TAG in *-*) pre=--prerelease ;; esac
+          gh release create "$TAG" "$PKG" --verify-tag --title "$TAG" $pre \
+            --notes "$(basename "$PKG")
+          sha256 $SHA"

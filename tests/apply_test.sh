@@ -455,6 +455,122 @@ t "fetch with no link on standard input fails" eq "$rc" 1
 kill "$http_pid" 2> /dev/null
 http_pid=
 
+# ---- 8b. follow (the latest GitHub release) -----------------------------------------------------------------------
+# A stand-in for GitHub on loopback: the API's "latest release" answer is a file under gh/api, the assets are under
+# gh/dl. gh_release TAG [DIGEST] publishes the current $PKG as the one asset of the latest release; PRE=true makes it a
+# prerelease.
+gport=$((port + 1))
+mkdir -p "$root/gh/api/repos/Symbia-Labs/mate/releases" "$root/gh/dl"
+(cd "$root/gh" && python3 -m http.server "$gport" --bind 127.0.0.1 > /dev/null 2>&1) &
+http_pid=$!
+sleep 1
+export SYMBIA_GITHUB_API=http://127.0.0.1:$gport/api SYMBIA_DOWNLOADS=http://127.0.0.1:$gport/dl/ SYMBIA_ARCH=x86_64
+latest_json=$root/gh/api/repos/Symbia-Labs/mate/releases/latest
+gh_release() {
+    asset=symbia-chess-$REL-linux-x86_64.tar.gz
+    mkdir -p "$root/gh/dl/$1"
+    cp "$PKG" "$root/gh/dl/$1/$asset"
+    printf '{"tag_name":"%s","draft":false,"prerelease":%s,"assets":[{"name":"%s","digest":"%s","browser_download_url":"%s"}]}\n' \
+        "$1" "${PRE:-false}" "$asset" "${2:-sha256:$SHA}" "${SYMBIA_DOWNLOADS}$1/$asset" > "$latest_json"
+}
+downloads() { grep -c 'downloading' "$SYMBIA_STATE/apply.log" 2> /dev/null || true; }
+
+new_case follow_ok
+mkpkg p ok
+gh_release b19
+run follow
+t "follow: a new release is downloaded and applied" eq "$rc" 0
+t "follow: new config installed" has "$P/bot/config.yml" "config new"
+t "follow: RELEASE is the one in the asset's name" eq "$(cat "$P/RELEASE")" "$REL"
+t "follow: the log names the tag" has "$SYMBIA_STATE/apply.log" "follow: b19"
+t "follow: the downloaded file is removed" absent "$SYMBIA_STATE/incoming/package.tar.gz"
+run follow
+t "follow: the installed release is not fetched again" eq "$(downloads)" 1
+t "follow: and the second run exits 0" eq "$rc" 0
+t "follow: no secrets in the output" no_leak
+
+new_case follow_busy
+mkpkg p ok
+gh_release b19
+printf '{"nowPlaying":[{"gameId":"abcd1234"}]}\n' > "$W/playing.json"
+run follow
+t "follow, bot busy: exit 4 (waiting)" eq "$rc" 4
+t "follow, bot busy: the package is staged" eq "$(cat "$SYMBIA_STATE/pending/release")" "$REL"
+t "follow, bot busy: no stop, kill, start or restart" no_service_commands
+t "follow, bot busy: install untouched" eq "$(treehash)" "$before"
+run follow
+t "follow, bot busy: the waiting release is not fetched again" eq "$(downloads)" 1
+printf '{"nowPlaying":[]}\n' > "$W/playing.json"
+run run
+t "follow, bot busy: the minute timer applies it once the game ends" has "$P/bot/config.yml" "config new"
+
+new_case follow_digest
+mkpkg p ok
+gh_release b19 "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+run follow
+t "follow: a package that does not match GitHub's digest is refused" eq "$rc" 1
+t "follow digest: names the cause" has "$W/out" "does not match the checksum"
+t "follow digest: install untouched" eq "$(treehash)" "$before"
+run follow
+run follow
+t "follow digest: it is downloaded once, not every 10 minutes" eq "$(downloads)" 1
+t "follow digest: the reason is logged once" eq "$(grep -c 'failed its checks earlier' "$SYMBIA_STATE/apply.log")" 1
+run follow --force
+t "follow digest: --force downloads it again" eq "$(downloads)" 2
+
+new_case follow_rejected
+mkpkg p bad
+printf 'old\n' > "$W/welcome_if"
+gh_release b19
+run follow
+t "follow: a release that fails the health check rolls back" eq "$rc" 1
+t "follow rejected: install exactly as before" eq "$(treehash)" "$before"
+run follow
+t "follow rejected: the rejected release is not fetched again" eq "$(downloads)" 1
+t "follow rejected: and the run says why" has "$SYMBIA_STATE/apply.log" "was rejected earlier and will not be fetched again"
+
+new_case follow_prerelease
+mkpkg p ok
+PRE=true
+gh_release b19
+PRE=false
+run follow
+t "follow: a prerelease is not applied" eq "$(treehash)" "$before"
+t "follow prerelease: nothing downloaded" eq "$(downloads)" 0
+run follow
+t "follow prerelease: the note is logged once" eq "$(grep -c 'follow: no release' "$SYMBIA_STATE/apply.log")" 1
+
+new_case follow_elsewhere
+mkpkg p ok
+gh_release b19
+SYMBIA_DOWNLOADS=https://github.com/Symbia-Labs/mate/releases/download/
+run follow
+SYMBIA_DOWNLOADS=http://127.0.0.1:$gport/dl/
+t "follow: an asset whose link is not this repository's release link is ignored" eq "$(treehash)" "$before"
+t "follow elsewhere: nothing downloaded" eq "$(downloads)" 0
+
+new_case follow_none
+mv "$latest_json" "$latest_json.away"
+run follow
+t "follow with no release published exits 0" eq "$rc" 0
+t "follow with no release touches no service" no_service_commands
+mv "$latest_json.away" "$latest_json"
+
+new_case follow_off
+mkpkg p ok
+gh_release b19
+mkdir -p "$SYMBIA_STATE"
+: > "$SYMBIA_STATE/follow.off"
+run follow
+t "follow.off pauses follow" eq "$(treehash)" "$before"
+t "follow.off: silent" test ! -s "$W/out"
+run status
+t "status says follow is paused" has "$W/out" "follow:            paused"
+
+unset SYMBIA_GITHUB_API SYMBIA_DOWNLOADS SYMBIA_ARCH
+kill "$http_pid" 2> /dev/null
+http_pid=
+
 # ---- 9. the payload push.sh sends ---------------------------------------------------------------------------------
 new_case direct
 mkpkg p ok
@@ -489,10 +605,13 @@ t "setup installs the updater" exists "$W/bin/symbia-apply"
 t "setup writes the service unit with the right path" has "$W/units/symbia-apply.service" "ExecStart=$W/bin/symbia-apply run"
 t "setup writes the timer" has "$W/units/symbia-apply.timer" "OnUnitActiveSec=60s"
 t "setup enables the timer" has "$W/sys.log" "enable --now symbia-apply.timer"
+t "setup writes the follow service with the right path" has "$W/units/symbia-follow.service" "ExecStart=$W/bin/symbia-apply follow"
+t "setup writes the follow timer" has "$W/units/symbia-follow.timer" "OnUnitActiveSec=600s"
+t "setup enables the follow timer" has "$W/sys.log" "enable --now symbia-follow.timer"
 run setup
 t "setup is repeatable" eq "$rc" 0
 if command -v systemd-analyze > /dev/null 2>&1; then
-    t "systemd-analyze verify accepts the units" sh -c "cd '$W/units' && systemd-analyze verify ./symbia-apply.service ./symbia-apply.timer 2>&1 | grep -v -e 'Failed to create' -e 'symbia-bot' -e '^$' | grep -q -e 'Unknown' -e 'Invalid' -e 'Failed to parse' && exit 1; exit 0"
+    t "systemd-analyze verify accepts the units" sh -c "cd '$W/units' && systemd-analyze verify ./symbia-apply.service ./symbia-apply.timer ./symbia-follow.service ./symbia-follow.timer 2>&1 | grep -v -e 'Failed to create' -e 'symbia-bot' -e '^$' | grep -q -e 'Unknown' -e 'Invalid' -e 'Failed to parse' && exit 1; exit 0"
 fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
