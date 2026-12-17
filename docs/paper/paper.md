@@ -16,13 +16,13 @@ Mate takes the opposite trade. It gives up strength to keep three properties:
 2. **Checkable speech.** Every claim in a chat line (a piece is loose, a capture, a check, a block moved by its threshold) is a fact about a position, and an independent checker built on python-chess tests each claim against the board.
 3. **Reproducibility.** A search limited by depth and nodes gives the same move, score, node count and sentence on an Apple arm64 laptop and an x86\_64 Linux server. A SHA-256 fingerprint over 602 reference positions is the test.
 
-On top of that core sit the parts a student meets: a tutor that grades the student's moves, a quiet voice that speaks only when something happened, and a sparring mode that plays down to the opponent in casual games. Mate has played on Lichess as the bot account [Symbia](https://lichess.org/@/Symbia) since October 20, 2026, and in the browser through a WebAssembly build of the same engine.
+A student meets three parts built on that core. A tutor grades the student's moves, a quiet voice speaks only when something happened, and a sparring mode plays down to the opponent in casual games. Mate has played on Lichess as the bot account [Symbia](https://lichess.org/@/Symbia) since October 20, 2026, and in the browser through a WebAssembly build of the same engine.
 
-In this paper we describe how Mate works, how we measured it, and where the measurements are weak. Section 6 includes our own re-analysis of the ratings and of 136 Lichess games with an outside engine, and Section 8 lists the defects that analysis found.
+This paper describes how Mate works and how we measured it. Section 6 includes our own re-analysis of the ratings and of 136 Lichess games with an outside engine, and Section 8 lists the defects that analysis found.
 
 ## 2. Related work
 
-Chess engines differ in how they evaluate a position, how they search, and what they can tell a person about either. Mate sits at the far legible end of that range and the far weak end of strength.
+Chess engines differ in how they evaluate a position, how they search, and what they can tell a person about either. Of the engines and methods in the table below, Mate explains the most about its score and plays the weakest chess.
 
 | Engine or method | Evaluation | Search | Strength | What it can explain |
 | --- | --- | --- | --- | --- |
@@ -33,13 +33,13 @@ Chess engines differ in how they evaluate a position, how they search, and what 
 | LLM commentary ([Jhamtani et al., 2018](https://aclanthology.org/P18-1154/); [Kim et al., 2024](https://arxiv.org/pdf/2410.20811)) | An engine or a learned model supplies concepts | None of its own | Not a player | Fluent prose; Kim et al. report that language models hallucinate chess content without engine concepts |
 | **Mate** | Sum of five hand-written blocks with typed arguments and meters | Iterative-deepening alpha-beta with quiescence; no transposition table, no pruning beyond alpha-beta | About 1870 on Stockfish's `UCI_Elo` scale at 10 s + 0.1 s (Section 6.1) | Every term of the score, and template sentences whose claims are checked against the board |
 
-Two lines of work are closest. Maia shows that a model can play like a person of a given rating, which Mate does not attempt: its sparring mode keeps the game close by choosing among its own candidate moves, not by imitating a human. Concept-guided commentary shows that language models write better commentary when an engine names the concepts first. Mate goes one step further back and makes the concepts the evaluation itself, then writes from fixed templates so that no sentence can say something the board does not support.
+Maia and concept-guided commentary are the closest work. Maia shows that a model can play like a person of a given rating, which Mate does not attempt: its sparring mode keeps the game close by choosing among its own candidate moves, not by imitating a human. Concept-guided commentary shows that language models write better commentary when an engine names the concepts first. Mate goes one step further back and makes the concepts the evaluation itself, then writes from fixed templates so that no sentence can say something the board does not support.
 
-The cost is plain in the table. A hand-written five-term evaluation and an unpruned search are decades behind the state of the art in strength. The design bet is that a student rated under 2000 gains more from a partner whose reasons are true and visible than from one that is stronger and silent.
+The table shows the cost. A hand-written five-term evaluation and an unpruned search are decades behind the state of the art in strength. Mate's design bets that a student rated under 2000 gains more from a partner whose reasons are true and visible than from one that is stronger and silent.
 
 ## 3. Architecture
 
-Mate is about 9,700 lines of Rust with no dependencies. It borrows its structure from Ruse, Symbia Labs' audio-plugin framework: a board that behaves like a stateful actor, an evaluation described as a graph of blocks, and gates that check every build.
+Mate is about 9,700 lines of Rust with no dependencies. Its structure comes from Ruse, Symbia Labs' audio-plugin framework. The board behaves like a stateful actor, the evaluation is a graph of blocks, and test gates check every build.
 
 [[figure:architecture|Mate architecture: board, search, evaluation graph and the three consumers of a search report]]
 
@@ -47,7 +47,7 @@ The search asks the graph for a score at each leaf; the graph's five blocks repo
 
 ### 3.1 The board
 
-The board holds bitboards by color and piece, the side to move, castling rights, the en passant square, the clocks and an undo stack. `make(move)` and `unmake()` are its only two messages, so nothing is copied going up and down the search tree. Move generation is pseudo-legal; each move is made, the mover's king is tested for attack, and the move is unmade. Pins, en passant discoveries and castling through check all fall out of that one test. The generator matches the published perft counts for the six standard test positions, including 119,060,324 nodes at depth 6 from the starting position.
+The board holds bitboards by color and piece, the side to move, castling rights, the en passant square, the clocks and an undo stack. `make(move)` and `unmake()` are its only two messages, so nothing is copied going up and down the search tree. Move generation is pseudo-legal; each move is made, the mover's king is tested for attack, and the move is unmade. That one test handles pins, en passant discoveries and castling through check. The generator matches the published perft counts for the six standard test positions, including 119,060,324 nodes at depth 6 from the starting position.
 
 ### 3.2 Evaluation as a graph of blocks
 
@@ -65,7 +65,7 @@ The frame carries one score per side; the position's value from White's side is 
 
 ### 3.3 Search
 
-The search is textbook and deliberately so: iterative deepening, negamax alpha-beta, a quiescence search over captures and promotions, move ordering by the previous principal variation, most-valuable-victim captures and two killer moves per ply, and a one-ply extension for checks. Draws are scored for repetition, the fifty-move rule and bare kings; mate scores count distance. There is no transposition table, null move, late-move reduction or futility pruning. Each of those would make the search stronger and its node counts and scores harder to reproduce and explain. On an Apple-silicon Mac the release build searches about 1.7 million nodes a second; the WebAssembly build is 229 KB.
+The search uses textbook methods on purpose. It runs iterative deepening and negamax alpha-beta, with a quiescence search over captures and promotions. It orders moves by the previous principal variation, most-valuable-victim captures and two killer moves per ply, and it extends checks by one ply. Draws are scored for repetition, the fifty-move rule and bare kings; mate scores count distance. There is no transposition table, null move, late-move reduction or futility pruning. Each of those would make the search stronger and its node counts and scores harder to reproduce and explain. On an Apple-silicon Mac the release build searches about 1.7 million nodes a second; the WebAssembly build is 229 KB.
 
 ### 3.4 Determinism
 
@@ -81,11 +81,11 @@ A student playing Mate gets a tutor that runs beside the engine, in a separate p
 | You | `student` | A grade for the student's move, with a reason and the move Mate preferred |
 | Me | `tutor` | What Mate's own move did and why, and who stands better when that changes |
 
-One writer thread prints the lines, so no line is cut in two. A line more than one ply behind the newest event is dropped, and a takeback voids the lines still waiting for the plies it removes. In a fast game chat that trails the board is worse than chat that skips.
+One writer thread prints the lines, so no line is cut in two. A line more than one ply behind the newest event is dropped, and a takeback voids the lines still waiting for the plies it removes. In a fast game, chat that trails the board is worse than chat that skips.
 
 ### 4.1 The judge
 
-The You lane grades a move by what it cost at the engine's own depth. While the student thinks, Mate searches the position he must answer (the ponder). When he moves, the grade is one more search of the position after his move, one ply shallower:
+The You lane grades a move by what it cost at the engine's own depth. While the student thinks, Mate searches the position the student must answer (the ponder). When the student moves, the grade is one more search of the position after that move, one ply shallower:
 
 ```latex
 \text{cost}(m) = \operatorname{clamp}\big(V_d(P)\big) - \operatorname{clamp}\big(-V_{d-1}(P \cdot m)\big)
@@ -95,7 +95,7 @@ The You lane grades a move by what it cost at the engine's own depth. While the 
 \operatorname{clamp}(x) = \max(-1000, \min(1000, x))
 ```
 
-Because the search is plain alpha-beta with no transposition table, the root value at depth d is exactly the best of the child values at depth d − 1, so the cost is never negative and is zero for the move the engine would play. The clamp at ±1,000 centipawns means that winning a little less in a won position costs nothing. A ponder cut short is discarded, never used, and both searches stop on depth and nodes (depth 6, 500,000 nodes by default) rather than on the clock. The grade is therefore a pure function of the position and the move: the same no matter how long the student thought or how busy the machine was.
+Because the search is plain alpha-beta with no transposition table, the root value at depth d is exactly the best of the child values at depth d − 1, so the cost is never negative and is zero for the move the engine would play. The clamp at ±1,000 centipawns means that winning a little less in a won position costs nothing. Mate discards a ponder cut short, and both searches stop on depth and nodes (depth 6, 500,000 nodes by default) rather than on the clock. The grade is therefore a pure function of the position and the move. It does not change with how long the student thought or how busy the machine was.
 
 | Cost (centipawns) | Class | Said aloud in the quiet voice |
 | --- | --- | --- |
@@ -109,7 +109,7 @@ A move that allows a mate names the mate; a move that misses one says so. When t
 
 ### 4.2 Speaking only when something happened
 
-The first version narrated every move. After playing it, the person it was built for said it "still narrates every move and doesn't say why." The quiet voice now has three rules:
+The first version narrated every move. After playing against it, the person it was built for said it "still narrates every move and doesn't say why." The quiet voice now has three rules:
 
 1. **Always said, on the move it happens:** a forced mate for either side, a capture of a loose piece, a promotion.
 2. **Said with a reason or not at all:** an attack on a loose piece, a piece rescued or defended, castling, a pawn to the center, a rook to an open file, a change of who stands better. A reason is a board fact, or a block that moved past its threshold: mobility up 20 centipawns, king exposure down 25, pawn structure up 20.
@@ -119,7 +119,7 @@ Who stands better is said in words, not numbers, from Mate's side: about equal u
 
 ### 4.3 Sparring
 
-In casual games against people, Mate plays near the opponent's level. The search runs as usual. Only when Mate is clearly ahead does a chooser look at other moves: it screens every legal move with a depth-2 search, re-searches the best five against the best move, drops any that give back more than a per-move limit, and plays the one that leaves it closest to a seeded target a little above level, never below level.
+In casual games against people, Mate plays near the opponent's level. The search runs as usual. A chooser looks at other moves only when Mate is clearly ahead. It screens every legal move with a depth-2 search, re-searches the best five against the best move, drops any that give back more than a per-move limit, and plays the one that leaves it closest to a seeded target a little above level, never below level.
 
 | Opponent rating | Most Mate gives back in one move (centipawns) |
 | --- | --- |
@@ -135,9 +135,9 @@ In casual games against people, Mate plays near the opponent's level. The search
 
 ## 5. Method: predictions first
 
-We built Mate in seventeen increments, B1 to B17, between October 18 and 27, 2026. Each increment opened with a written brief and a numbered list of predictions, which we logged on Symbia's ledger before any code or run that could score them. Each closed with a results table that scored every prediction as held, broke or open, with the number. A prediction rewritten after a run would no longer be a prediction, so we logged revisions as new records beside the originals, before the run that scored them.
+We built Mate in seventeen increments, B1 to B17, between October 18 and 27, 2026. Each increment opened with a written brief and a numbered list of predictions, which we logged on Symbia's ledger before any code or run that could score them. Each closed with a results table that scored every prediction as held, broke or open, with the number. We logged revisions as new records beside the originals, before the run that scored them.
 
-The predictions are specific enough to fail. Some examples, with how they came out:
+Seven of the predictions and their outcomes follow.
 
 | Increment | Prediction | Outcome |
 | --- | --- | --- |
@@ -152,7 +152,7 @@ The predictions are specific enough to fail. Some examples, with how they came o
 Three kinds of check back the predictions:
 
 - **Gates.** `cargo test --release` runs perft counts, mirror symmetry of every block, material known to the centipawn, mates in one and two, a speed floor, and the UCI round trip. The library test count grew from 0 to 98 across the increments.
-- **An outside judge of the words.** `tools/narrate_check.py` and its successors re-derive every claim in every sentence (the piece and square named, the capture, the check, the loose piece, the size and sign of a block change) with python-chess, which shares no code with Mate. The checker was itself tested on deliberately false sentences and caught all six.
+- **An outside judge of the words.** `tools/narrate_check.py` and its successors re-derive every claim in every sentence (the piece and square named, the capture, the check, the loose piece, the size and sign of a block change) with python-chess, which shares no code with Mate. We tested the checker on six deliberately false sentences and it caught all six.
 - **Fingerprints.** The SHA-256 over 602 reference positions is recomputed whenever a change is meant to leave the search alone. B11, B12, B14, B16 and B17 changed only what Mate says; the search columns of the fingerprint stayed byte-identical through all five.
 
 One limit applies to the word checks throughout. The checker writes Mate's definition of a loose piece a second time in Python, so it proves the sentences follow the definition, not that the definition is the right one.
@@ -161,7 +161,7 @@ One limit applies to the word checks throughout. The checker writes Mate's defin
 
 ### 6.1 Strength against a Stockfish ladder
 
-Mate scores like a player of about 1870 on Stockfish's `UCI_Elo` scale at 10 s + 0.1 s, but no single rating describes it well. The ladder played 840 games against Stockfish 19 with `UCI_LimitStrength` at six levels, openings from a fixed set played once with each color, no illegal move, crash or time loss.
+Mate scores like a player of about 1870 on Stockfish's `UCI_Elo` scale at 10 s + 0.1 s, but no single rating describes it well. The ladder played 840 games against Stockfish 19 with `UCI_LimitStrength` at six levels. Each opening from a fixed set was played once with each color, and no game had an illegal move, crash or time loss.
 
 [[figure:ladder|matches/sweep and matches/refine, 840 games, October 19 to 20, 2026; refit by the author]]
 
@@ -169,11 +169,11 @@ The maximum-likelihood fit gives **1868 ± 31** (95%, with the two games of each
 
 We have not tested why the curve is flatter. One plausible cause is the opponent rather than Mate: a strength-limited Stockfish weakens by choosing among its candidate moves, and that kind of error may not scale with level the way human error does. Stockfish documents its scale as CCRL Blitz, fitted against the Stash engine ([search.h](https://raw.githubusercontent.com/official-stockfish/Stockfish/master/src/search.h)), so the number is neither a FIDE nor a Lichess rating.
 
-Time matters. Two hundred games at 60 s + 0.6 s against level 1900 scored 56.5% against 46.5% at the shorter control, a fitted 1945 ± 49. The difference of 77 points is 2.6 standard errors (p ≈ 0.009); compared directly at level 1900, with no model, it is z = 2.1 (p ≈ 0.03). The original write-up called the gap 1.3 standard errors by dividing by 95% half-widths instead of standard errors; the corrected figure says Mate gains real strength from a longer clock, as an engine with no transposition table should.
+Mate plays stronger with more time. Two hundred games at 60 s + 0.6 s against level 1900 scored 56.5% against 46.5% at the shorter control, a fitted 1945 ± 49. The difference of 77 points is 2.6 standard errors (p ≈ 0.009); compared directly at level 1900, with no model, it is z = 2.1 (p ≈ 0.03). The original write-up called the gap 1.3 standard errors by dividing by 95% half-widths instead of standard errors; the corrected figure shows that Mate gains strength from a longer clock, as an engine with no transposition table should.
 
 ### 6.2 Are the words true?
 
-No sentence Mate wrote in the reference sets made a false claim about the board. The test sets are real games, not positions picked to make the sentences look good: twelve of the student's own games (602 positions), and later all 39 of Mate's first Lichess games plus 97 held-out games downloaded after the rules were frozen.
+No sentence Mate wrote in the reference sets made a false claim about the board. The test sets are real games. The first set is twelve of the student's own games (602 positions). The later sets are all 39 of Mate's first Lichess games and 97 held-out games downloaded after the rules were frozen.
 
 | Check | Set | Result |
 | --- | --- | --- |
@@ -184,7 +184,7 @@ No sentence Mate wrote in the reference sets made a false claim about the board.
 | Mates, loose-piece captures and promotions still spoken in the quiet voice | 39 + 97 games | 0 of 202 and 0 of 437 missing |
 | Moves on which Mate speaks at all | 39 games | 68% in B16, 31.6% after the cooldown (B17); 28.2% on the held-out 97 |
 
-The judge is stable across depth. Graded at depth 5 and depth 6, 556 of 590 student moves get the same class (94.2%); 32 of the 34 changes move to a neighboring class, 19 of them between Best and Good, which the quiet voice does not say aloud. With class frequencies of 47% Best, 20% Good, 13% Inaccuracy, 12% Mistake and 8% Blunder, agreement by chance would be about 30%, so Cohen's κ is roughly 0.92. Stability is not accuracy: the judge agrees with itself, and its errors are the errors of a depth-6 search over a five-term evaluation. It cannot tell opening moves apart; it grades 1.g4 as Good (cost 19) and 1.a3 as Good (cost 16).
+The judge is stable across depth. Graded at depth 5 and depth 6, 556 of 590 student moves get the same class (94.2%); 32 of the 34 changes move to a neighboring class, 19 of them between Best and Good, which the quiet voice does not say aloud. With class frequencies of 47% Best, 20% Good, 13% Inaccuracy, 12% Mistake and 8% Blunder, agreement by chance would be about 30%, so Cohen's κ is roughly 0.92. Agreement across depths does not make the grades right. The judge's errors are the errors of a depth-6 search over a five-term evaluation. It cannot tell opening moves apart; it grades 1.g4 as Good (cost 19) and 1.a3 as Good (cost 16).
 
 The grade does not depend on timing. Judging the same 303 student moves with the ponder always cut short and with the ponder always allowed to finish gives byte-identical lines. On the Mac the grade arrives a median 0.03 s after the move with a finished ponder and 0.59 s cold; on the two-core server that hosts the bot, 1.33 s cold.
 
@@ -208,7 +208,7 @@ The mapping also depends on how the move was chosen. In the sparring-on games, a
 
 ### 6.5 Outside data: 136 games on Lichess
 
-Against people on Lichess, Mate has won 129, drawn 3 and lost 4 of the 136 games we could export (October 20 to 27, 2026). Every opponent was human and every game came from a challenge: 28 rated, 108 casual, 69 rapid and 67 blitz, against 63 different players rated 685 to 2203 (median 1567). The account's profile showed 144 games when this paper was written; the remaining eight could not be retrieved because Lichess's per-user export was unreachable from our network, so we exported by game ID.
+Against people on Lichess, Mate has won 129, drawn 3 and lost 4 of the 136 games we could export (October 20 to 27, 2026). Every opponent was human and every game came from a challenge: 28 rated, 108 casual, 69 rapid and 67 blitz, against 63 different players rated 685 to 2203 (median 1567). The account's profile showed 144 games when this paper was written; we could not reach Lichess's per-user export, so we exported by game ID and could not retrieve the remaining eight.
 
 To judge the quality of play from outside, we re-analyzed every position of the 136 games with Stockfish 17.1 at 300,000 nodes a position, independent of anything Mate computes. Accuracy below uses Lichess's published per-move formula ([Lichess](https://lichess.org/page/accuracy)) averaged with a plain mean, which reads a few points higher than Lichess's own game figure; on the 15 games Lichess had analyzed itself, Mate's accuracy there had a median of 87.
 
@@ -222,7 +222,7 @@ To judge the quality of play from outside, we re-analyzed every position of the 
 
 Mate's own accuracy is flat across the bands, while its opponents' centipawn loss falls as their rating rises. Against the 2000-plus group the gap in accuracy is about two points, and that group accounts for one of Mate's three draws and two of its four losses. The bot's Lichess ratings, 3030 in blitz and 3008 in rapid, are provisional figures from 28 rated wins under Glicko-2 and say nothing reliable about strength.
 
-**Sparring did not change the results people get.** B15 predicted that people would take at least 25% of the points in casual games once sparring was live (from 22:09 UTC on 23 October). In the 49 casual games since then against players under 2000, Mate scored 47 wins and 2 draws: the opponents took 2%. Sparring is visibly active in those games all the same. The share of Mate's moves after move 10 at which Stockfish rates the game between −0.5 and +2.0 for Mate rose from 20% before sparring to 38% after, and Mate's median centipawn loss rose from 30 to 37. Mate does give ground; its human opponents give back more. The chooser's per-move limit (120 centipawns against a 1500 player) is smaller than a typical club-level blunder, so a game that Mate holds near level is still decided by the opponent's next loose piece. The comparison is observational, before against after, and the opponents in the two periods are not the same people.
+**Sparring did not change the results people get.** B15 predicted that people would take at least 25% of the points in casual games once sparring was live (from 22:09 UTC on 23 October). In the 49 casual games since then against players under 2000, Mate scored 47 wins and 2 draws: the opponents took 2%. Sparring is visibly active in those games all the same. The share of Mate's moves after move 10 at which Stockfish rates the game between −0.5 and +2.0 for Mate rose from 20% before sparring to 38% after, and Mate's median centipawn loss rose from 30 to 37. Mate gave ground in those games, and its human opponents gave back more. The chooser's per-move limit (120 centipawns against a 1500 player) is smaller than a typical club-level blunder, so a game that Mate holds near level is still decided by the opponent's next loose piece. The comparison is observational, before against after, and the opponents in the two periods are not the same people.
 
 ## 7. Case study: two games on the Sparring page
 
@@ -246,7 +246,7 @@ The chat around the turning point reads, in order:
 >
 > I took your loose queen on e2. Your rook on f1 is loose. You are slightly better because your pieces have more room.
 
-Every claim in those lines is true of the board, and the grade points the right way. Stockfish's best move for White at that point was the one Mate recommended, Rxf3 (+5.55), against the move played, dxe7 (+4.10). Mate overstated the cost: 145 centipawns by Stockfish's count is a Mistake, not a 3-pawn Blunder. Mate's own move 15...f3 was its worst of the game; Stockfish preferred 15...Qxd6 by 1.4 pawns. At depth 4 a five-term evaluation does not see that its counter-attack loses a piece two moves later. That is the browser build at its default depth: true sentences, and a player a weak engine can beat.
+Every claim in those lines is true of the board, and the grade points the right way. Stockfish's best move for White at that point was the one Mate recommended, Rxf3 (+5.55), against the move played, dxe7 (+4.10). Mate overstated the cost: 145 centipawns by Stockfish's count is a Mistake, not a 3-pawn Blunder. Mate's own move 15...f3 was its worst of the game; Stockfish preferred 15...Qxd6 by 1.4 pawns. At depth 4 a five-term evaluation does not see that its counter-attack loses a piece two moves later. At its default depth the browser build wrote true sentences and reached a losing position against a weak engine setting.
 
 Moves: 1. Nf3 e6 2. e4 b6 3. Nc3 Ba6 4. Bxa6 Nxa6 5. a3 g5 6. h3 h6 7. d4 c6 8. Ne5 Nf6 9. Qe2 Nc7 10. f4 gxf4 11. O-O c5 12. d5 exd5 13. Nxd5 Nfxd5 14. exd5 Qe7 15. d6 f3 16. dxe7 fxe2 17. exf8=Q+ Rxf8 18. Re1 f6 19. Nf3 Rh8 20. Rxe2+ Ne6 21. c4 O-O-O 22. Bd2 Ng5 23. Nh2 Rde8 24. Rxe8+ Rxe8 25. Nf1 Re2 26. Re1 Rxe1 27. Bxe1 Kb7 28. Kf2 Ne4+ 29. Ke2 Nd6 30. Ne3 Kc6 31. Kd1 a5 32. Ke2 Nf7 33. Bg3 d6 34. b3 Ne5 35. a4 h5 36. Nd5 f5 37. Bxe5 dxe5 38. Kd3 Kb7 39. Nf6 h4 40. Nh7 Ka6 (stopped).
 
@@ -277,13 +277,13 @@ We found the defects below by re-reading the code against its own documentation 
 | Tutor | Most of what a bad move costs is in no block: 95 of 166 inaccuracies and worse name no cause | B16 results | The "why" is missing for the majority of grades |
 | Measurement | The word checker re-implements Mate's loose-piece definition | B7 | It proves consistency with the definition, not the definition |
 
-The ratings carry their own limits. The ladder rating is on Stockfish's scale and depends on which levels are played (Section 6.1). The hosted bot searches at about 0.7 million nodes a second, 40% of the speed of the laptop on which the ladder was run, so its strength on Lichess is lower than 1870 on that scale by an amount not yet measured. And every ladder result comes from 10 s and 60 s games against one opponent family.
+The ratings have three limits. The ladder rating is on Stockfish's scale and depends on which levels are played (Section 6.1). The hosted bot searches at about 0.7 million nodes a second, 40% of the speed of the laptop on which the ladder was run, so its strength on Lichess is lower than 1870 on that scale by an amount not yet measured. Every ladder result comes from 10 s and 60 s games against one opponent family.
 
 ## 9. Future work and conclusion
 
 The next increments follow from the defects. A line of play in the judge, rather than its single best reply, would let a grade name its cause for more than the 43% of bad moves it covers now. Placement, castling and king-in-the-center blocks would fix the opening and let Mate say why castling helped. Fixing the repetition parity, comparing sparring candidates at one completed depth, and measuring the evaluation offset per selection policy are each small changes with a test already written in this paper's analysis. Strength at the hosted machine's speed needs its own ladder.
 
-The project's larger claim is a method. With Mate we show that an engine can be built so that every number it uses decomposes into named terms, code that shares nothing with the engine checks every sentence it says against the board, and a prediction that could fail comes before every change. It is a modest player, about 1870 on Stockfish's scale with real uncertainty around that, and it lost to a weak Stockfish setting in our browser test at its default depth. In return a student gets an opponent and tutor that does not invent reasons, plays near their level in casual games, and says the same thing every time it sees the same position.
+Mate also demonstrates a method for building an engine. Every number Mate uses decomposes into named terms, code that shares nothing with the engine checks every sentence it says against the board, and a prediction that could fail comes before every change. Mate plays at about 1870 ± 80 on Stockfish's scale, and it lost to a weak Stockfish setting in our browser test at its default depth. In return a student gets an opponent and tutor that does not invent reasons, plays near their level in casual games, and says the same thing every time it sees the same position.
 
 ## Disclosure
 
