@@ -1,25 +1,29 @@
-name: ci
+name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_call:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   gates:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchain
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
-          rustup default stable
+          rustup toolchain install
           rustc --version
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -29,10 +33,26 @@ jobs:
       - name: Format
         run: cargo fmt --check
       - name: Clippy
-        run: cargo clippy --release --all-targets -- -D warnings
+        run: cargo clippy --locked --release --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --release
+        run: cargo test --locked --release
       - name: Browser build
-        run: cargo build --profile wasm --target wasm32-unknown-unknown --lib
+        run: cargo build --locked --profile wasm --target wasm32-unknown-unknown --lib
       - name: Updater and push tests
         run: dash tests/apply_test.sh
+
+  # The one check a branch rule asks for, under the same name in every repo. It always
+  # reports, so a change that skips the jobs above can still merge.
+  passed:
+    name: CI passed
+    if: always()
+    needs: [gates]
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: No job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          case "$RESULTS" in *failure*|*cancelled*) exit 1 ;; esac
